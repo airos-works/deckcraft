@@ -35,6 +35,7 @@ pub mod status;
 pub mod textures;
 pub mod theme;
 pub mod toast;
+pub mod touch;
 pub mod uifonts;
 pub mod widgets;
 
@@ -215,6 +216,8 @@ struct InputTarget {
 }
 
 pub struct SlideApp {
+    /// air/OS Mobile's touch layout, while it is on (`touch`).
+    pub(crate) touch: Option<touch::Touch>,
     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
     pub last_fill: serde_json::Value,
     /// Shape Outline's last colour, likewise. Text 1 until one is picked.

@@ -819,8 +819,13 @@ fn finish<P: Platform>(shared: &Rc<RefCell<Shared<P>>>, ctx: &Context, viewport:
         let k = pixels_per_point / s.scale;
         let caret = ime.map(|o| o.cursor_rect).filter(|r| r.is_finite()).map(|r| [r.min.x * k, r.min.y * k, r.max.x * k, r.max.y * k]);
         let mut reset_done = false;
+        // A caret that appears while a button is still down waits for the release: on air/OS
+        // Mobile it brings up the shell's keyboard, which makes the window shorter, and a press
+        // that starts editing a text box would then be released over a slide laid out again
+        // (and drag the shape).
+        let pressed = ctx.input_for(viewport, |i| i.pointer.any_down());
         if let Some(w) = s.windows.get_mut(&viewport) {
-            if caret != w.ime_caret {
+            if caret != w.ime_caret && !(pressed && w.ime_caret.is_none()) {
                 w.ime_caret = caret;
                 s.platform.ime_caret(n, caret);
             }

@@ -39,6 +39,11 @@ impl SlideApp {
     /// covered by the settle interrupt and by [`Self::ime_event`]'s staleness check instead.
     pub(crate) fn ime_target(&self) -> Option<egui::ime_context::ImeTarget> {
         let st = self.session.active()?;
+        // Typing over a selected shape needs a keyboard: in the touch layout the shell's comes
+        // up only while text is being edited (a long press), not whenever a shape is selected.
+        if self.touch.is_some() && st.selection.text.is_none() {
+            return None;
+        }
         let (shape, cell, notes) = match &st.selection.text {
             Some(t) => (t.shape, t.cell, t.notes),
             None => (*st.selection.shapes.first()?, None, false),

@@ -331,7 +331,8 @@ OPTIONS:
         let saved = saved_window();
         let min_size = MIN_SIZE.map(px);
         // The first window opens before the interface starts, so it shows at once.
-        let root = host::open_window(&host::WindowSpec {
+        // The document window follows air/OS Mobile (its touch layout: `shell`).
+        let root = host::open_document_window(&host::WindowSpec {
             title: "DeckCraft".into(),
             position: saved.map(|(at, _)| at),
             size: saved.map_or(DEFAULT_SIZE.map(px), |(_, [w, h])| [w.max(min_size[0]), h.max(min_size[1])]),

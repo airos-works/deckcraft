@@ -61,6 +61,11 @@ pub mod kind {
     pub const MINIMIZED: i32 = 17;
     pub const COLORS: i32 = 18;
     pub const IME: i32 = 19;
+    /// air/OS Mobile: `x` 1 for the touch layout, 0 for the desktop's; `y` the kit's touch
+    /// target size in logical pixels.
+    pub const MOBILE_VIEW: i32 = 20;
+    /// A native action sheet's answer: `id` the sheet, `x` the item's index or -1.
+    pub const SHEET_ANSWER: i32 = 21;
 }
 
 /// What an input method's [`kind::IME`] event (its `id`) says: the text being composed (the
@@ -110,6 +115,9 @@ unsafe extern "C" {
     fn dc_host_alert(title: *const c_char, text: *const c_char);
     fn dc_host_type_file(path: *const c_char) -> i32;
     fn dc_host_claim_types(signature: *const c_char, types: *const c_char) -> i32;
+    fn dc_host_mobile_skin(out: *mut u8) -> i32;
+    fn dc_host_action_sheet(window: i32, id: i32, title: *const c_char, items: *const c_char);
+    fn dc_host_toast(window: i32, text: *const c_char);
 }
 
 /// Text for C: interior NULs (never in what we pass) are dropped rather than failing.
@@ -164,6 +172,16 @@ pub fn init(signature: &str) -> Result<Launch, String> {
 
 /// Opens a window (logical pixels; no position centres it) and returns its id.
 pub fn open_window(spec: &WindowSpec) -> Option<i32> {
+    open_window_with(spec, false)
+}
+
+/// Opens the document window: as [`open_window`], and it follows air/OS Mobile (a
+/// [`kind::MOBILE_VIEW`] event when it shows its touch layout or the desktop's).
+pub fn open_document_window(spec: &WindowSpec) -> Option<i32> {
+    open_window_with(spec, true)
+}
+
+fn open_window_with(spec: &WindowSpec, document: bool) -> Option<i32> {
     let title = c(&spec.title);
     let [x, y] = spec.position.unwrap_or([-1.0, -1.0]);
     let [min_w, min_h] = spec.min_size.unwrap_or([1.0, 1.0]);
@@ -177,7 +195,8 @@ pub fn open_window(spec: &WindowSpec) -> Option<i32> {
         | flag(!spec.buttons[1], 32)
         | flag(!spec.buttons[2], 64)
         | flag(spec.floating, 128)
-        | flag(spec.fullscreen, 256);
+        | flag(spec.fullscreen, 256)
+        | flag(document, 512);
     // SAFETY: a valid C string; the host copies it.
     let id = unsafe { dc_host_open_window(title.as_ptr(), x, y, spec.size[0], spec.size[1], min_w, min_h, max_w, max_h, flags) };
     (id > 0).then_some(id)
@@ -591,6 +610,30 @@ pub fn claim_types(signature: &str, types: &[&str]) -> i32 {
     let (s, t) = (c(signature), c(&types.join("\n")));
     // SAFETY: valid C strings.
     unsafe { dc_host_claim_types(s.as_ptr(), t.as_ptr()) }
+}
+
+/// The Mobile Kit's current skin: its colours as RGBA in the order of the touch layout's `Skin`,
+/// and whether it is the dark one.
+pub fn mobile_skin() -> (Vec<u8>, bool) {
+    let mut out = vec![0u8; deckcraft_ui_egui::touch::chrome::SKIN_COLORS * 4];
+    // SAFETY: `out` has room for the SKIN_COLORS colours the host writes.
+    let dark = unsafe { dc_host_mobile_skin(out.as_mut_ptr()) } != 0;
+    (out, dark)
+}
+
+/// A native action sheet over `window`; its answer comes as a [`kind::SHEET_ANSWER`] event.
+pub fn action_sheet(window: i32, id: i32, title: &str, items: &[(String, bool)]) {
+    let lines: Vec<String> = items.iter().map(|(label, red)| format!("{}{}", if *red { "!" } else { "" }, label.replace('\n', " "))).collect();
+    let (t, x) = (c(title), c(&lines.join("\n")));
+    // SAFETY: valid C strings; the sheet copies them.
+    unsafe { dc_host_action_sheet(window, id, t.as_ptr(), x.as_ptr()) }
+}
+
+/// The Mobile Kit's toast over `window`.
+pub fn toast(window: i32, text: &str) {
+    let t = c(text);
+    // SAFETY: a valid C string; the toast copies it.
+    unsafe { dc_host_toast(window, t.as_ptr()) }
 }
 
 /// A modal error alert.

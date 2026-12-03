@@ -64,6 +64,8 @@
 #include <string>
 #include <vector>
 
+#include "mobile.h"
+
 
 extern "C" {
 
@@ -122,6 +124,11 @@ enum {
 	DC_MINIMIZED = 17,
 	DC_COLORS = 18,
 	DC_IME = 19,
+	// air/OS Mobile: x 1 when the window shows its touch layout, 0 for the
+	// desktop's; y the kit's touch target size (logical pixels).
+	DC_MOBILE_VIEW = 20,
+	// A native action sheet's answer: id the sheet, x the item's index or -1.
+	DC_SHEET_ANSWER = 21,
 };
 
 // What a DC_IME event's id says.
@@ -547,9 +554,19 @@ public:
 	// pixels), or that nothing takes typing (known false).
 	void SetImeCaret(bool known, BRect caret)
 	{
-		std::lock_guard<std::mutex> lock(fImeLock);
-		fImeCaretKnown = known;
-		fImeCaret = caret;
+		bool changed;
+		{
+			std::lock_guard<std::mutex> lock(fImeLock);
+			changed = fImeCaretKnown != known;
+			fImeCaretKnown = known;
+			fImeCaret = caret;
+		}
+		// In air/OS Mobile the shell's keyboard follows the text field.
+		if (changed) {
+			BMessage focus(craft_mobile::kTextFocus);
+			focus.AddBool("text", known);
+			BMessenger(this).SendMessage(&focus);
+		}
 	}
 
 	// From the Rust thread: ends this window's input method transaction, if
@@ -663,6 +680,9 @@ public:
 				break;
 			case B_INPUT_METHOD_EVENT:
 				InputMethodEvent(message);
+				break;
+			case craft_mobile::kTextFocus:
+				Window()->PostMessage(message);
 				break;
 			default:
 				BView::MessageReceived(message);
@@ -903,7 +923,9 @@ public:
 		fDirectReported(false),
 		fFullscreen(false),
 		fSavedLook(look),
-		fSavedFeel(feel)
+		fSavedFeel(feel),
+		fMobile(false),
+		fTextFocus(false)
 	{
 		memset(&fDirect, 0, sizeof(fDirect));
 		fView = new DcView(Bounds(), id);
@@ -976,9 +998,56 @@ public:
 		Push(MakeEvent(DC_COLORS, fId));
 	}
 
+	// air/OS Mobile (native/mobile.h): the touch layout or the desktop's.
+	// Repeats are harmless; the interface is told every time.
+	void SetMobileView(bool mobile)
+	{
+		if (mobile != fMobile) {
+			fMobile = mobile;
+			if (mobile)
+				fLimits.Lift(this);
+			else
+				fLimits.Restore(this);
+			craft_mobile::SetKeyboardWanted(fView, !mobile || fTextFocus);
+		}
+		DcEvent event = MakeEvent(DC_MOBILE_VIEW, fId);
+		event.x = mobile ? 1 : 0;
+		event.y = BMobileKit::TargetSize();
+		Push(event);
+	}
+
+	bool IsMobile() const { return fMobile; }
+
 	virtual void MessageReceived(BMessage* message)
 	{
 		switch (message->what) {
+			case BMobileKit::B_MOBILE_VIEW_CHANGED:
+				SetMobileView(message->GetBool("mobile", false));
+				break;
+			case BMobileKit::B_MOBILE_WINDOW_QUERY:
+			{
+				// The editor is the primary window, also while a slide
+				// show floats it above the others.
+				BMessage reply(B_REPLY);
+				reply.AddBool("primary", true);
+				message->SendReply(&reply);
+				break;
+			}
+			case craft_mobile::kSheetChoice:
+			{
+				DcEvent event = MakeEvent(DC_SHEET_ANSWER, fId);
+				event.id = message->GetInt32("sheet", 0);
+				event.x = message->GetInt32("index", -1);
+				Push(event);
+				break;
+			}
+			case craft_mobile::kTextFocus:
+				if (message->HasBool("text"))
+					fTextFocus = message->GetBool("text", false);
+				if (fMobile)
+					craft_mobile::FollowTextFocus(this, fView, fTextFocus,
+						message->GetBool("settled", false));
+				break;
 			case B_COLORS_UPDATED:
 				Push(MakeEvent(DC_COLORS, fId));
 				break;
@@ -1060,6 +1129,10 @@ public:
 		if (fullscreen == fFullscreen)
 			return;
 		fFullscreen = fullscreen;
+		// In air/OS Mobile the window already fills the space the shell
+		// gives it, and the shell keeps its frame: a slide show fills that.
+		if (fMobile)
+			return;
 		if (fullscreen) {
 			fSavedFrame = Frame();
 			fSavedLook = Look();
@@ -1112,6 +1185,12 @@ private:
 	BRect fSavedFrame;
 	window_look fSavedLook;
 	window_feel fSavedFeel;
+
+	// air/OS Mobile: the touch layout is on, the desktop's size limits, and
+	// whether the interface has a text field with the focus.
+	bool fMobile;
+	craft_mobile::SizeLimits fLimits;
+	bool fTextFocus;
 };
 
 
@@ -1426,6 +1505,8 @@ enum {
 	DC_WINDOW_NO_ZOOM = 64,
 	DC_WINDOW_FLOATING = 128,
 	DC_WINDOW_FULLSCREEN = 256,
+	// The document window: it follows air/OS Mobile (native/mobile.h).
+	DC_WINDOW_MOBILE = 512,
 };
 
 
@@ -1515,6 +1596,13 @@ dc_host_open_window(const char* title, float x, float y, float width,
 		window->Zoom();
 	if ((flags & DC_WINDOW_FULLSCREEN) != 0)
 		window->SetFullscreen(true);
+	if ((flags & DC_WINDOW_MOBILE) != 0) {
+		// In a running MobileShell the touch layout starts at once, and the
+		// shell fits the borderless window between its panels.
+		BMobileKit::PrepareWindow(window, [window](bool mobile) {
+			window->SetMobileView(mobile);
+		});
+	}
 	// A window made hidden stays locked by its maker (as BWindow's
 	// constructor leaves it) until it is first shown.
 	if ((flags & DC_WINDOW_HIDDEN) == 0)
@@ -1721,6 +1809,14 @@ dc_host_window_command(int32_t id, int32_t command, float a, float b)
 	DcWindow* window = LockWindow(id);
 	if (window == NULL)
 		return;
+	// In air/OS Mobile the shell places and sizes the window.
+	if (window->IsMobile()) {
+		switch (command) {
+			case 1: case 2: case 4: case 6: case 8: case 9: case 14:
+				window->Unlock();
+				return;
+		}
+	}
 	switch (command) {
 		case 1:
 		{
@@ -1904,6 +2000,54 @@ dc_host_monitors(float* rects, int32_t max)
 		rects[i * 4 + 3] = monitors[i].bottom + 1;
 	}
 	return (int32_t)monitors.size();
+}
+
+
+// air/OS Mobile (native/mobile.h): the kit's touch target size in logical
+// pixels, its skin's colours into out (craft_mobile::kSkinColors RGBA) and
+// whether the skin is dark.
+float
+dc_host_target_size()
+{
+	return BMobileKit::TargetSize();
+}
+
+
+int32_t
+dc_host_mobile_skin(uint8_t* out)
+{
+	return craft_mobile::ExportSkin(out);
+}
+
+
+// A native action sheet over a window: items one per line ('!' first: a
+// destructive one). The answer comes as a DC_SHEET_ANSWER event with the id.
+void
+dc_host_action_sheet(int32_t window, int32_t id, const char* title,
+	const char* items)
+{
+	DcWindow* owner = LockWindow(window);
+	if (owner == NULL) {
+		DcEvent event = MakeEvent(DC_SHEET_ANSWER, window);
+		event.id = id;
+		event.x = -1;
+		Push(event);
+		return;
+	}
+	craft_mobile::OpenSheet(owner, id, title, items);
+	owner->Unlock();
+}
+
+
+// The kit's toast in the middle of a window, for a moment.
+void
+dc_host_toast(int32_t window, const char* text)
+{
+	DcWindow* owner = LockWindow(window);
+	if (owner == NULL)
+		return;
+	BMobileKit::ShowToast(owner, text);
+	owner->Unlock();
 }
 
 

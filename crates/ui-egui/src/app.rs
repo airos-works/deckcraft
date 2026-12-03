@@ -2,6 +2,7 @@ use super::clock::{monotonic_secs, now_ms};
 use super::ime_hooks::ime_in_ui_pass_key;
 use super::services::{InboxEvent, Services};
 use super::state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, ImeTerminalStamp, LocatedPlace, RECENT_MAX, UiState, ViewMode};
+use super::touch;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
@@ -40,6 +41,7 @@ impl SlideApp {
     pub fn new(session: Session, mut services: Services) -> Self {
         let audio_out = services.audio_out.take();
         SlideApp {
+            touch: None,
             last_fill: serde_json::json!("accent1"),
             last_outline: serde_json::json!("tx1"),
             table_pen: serde_json::json!({"width": 1.0}),
@@ -301,7 +303,29 @@ impl SlideApp {
         if self.show.is_some() {
             self.anim_preview = None;
             show::ui(self, ui);
+            if self.touch.is_some() {
+                // A finger has no Escape key: a close button over the show.
+                touch::show_overlay(self, ui);
+            }
             doc_window::show(self, &ctx);
+            self.perf.frame_ms = now_ms() - t0;
+            self.ui_end(&ctx);
+            return;
+        }
+        if self.touch.is_some() {
+            // air/OS Mobile: the touch layout instead of the ribbon, panes and status bar.
+            self.backstage = None;
+            self.keyboard(&ctx);
+            touch::ui(self, ui);
+            toast::show(self, &ctx);
+            dialogs::show(self, &ctx);
+            for url in std::mem::take(&mut self.pending_urls) {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+            if let Some(t) = self.pending_copy.take() {
+                ctx.copy_text(t);
+            }
+            self.drain_requests();
             self.perf.frame_ms = now_ms() - t0;
             self.ui_end(&ctx);
             return;

@@ -49,6 +49,9 @@ pub struct Shell {
     /// The window's frame corner and content size while it was last an ordinary window (not
     /// minimized, not a slide show), saved for the next run.
     window_frame: Option<[f32; 4]>,
+    /// air/OS Mobile shows the touch layout (the shell's [`kind::MOBILE_VIEW`]); the kit's touch
+    /// target in logical pixels.
+    mobile: Option<f32>,
 }
 
 impl Shell {
@@ -76,6 +79,7 @@ impl Shell {
             last_saved: Vec::new(),
             to_open: VecDeque::new(),
             window_frame: None,
+            mobile: None,
         })
     }
 
@@ -150,11 +154,51 @@ impl Shell {
                 }
                 kind::COLORS => {
                     self.check_density();
+                    // The kit's skin follows the panel colour.
+                    if let Some(target) = self.mobile {
+                        self.set_mobile(Some(target));
+                    }
+                    self.viewports.request(ViewportId::ROOT, Duration::ZERO);
+                }
+                // air/OS Mobile: the touch layout, or the desktop's again.
+                kind::MOBILE_VIEW => {
+                    self.set_mobile((ev.x != 0.0).then_some(ev.y));
+                    self.viewports.request(ViewportId::ROOT, Duration::ZERO);
+                }
+                kind::SHEET_ANSWER => {
+                    self.app.touch_sheet_answer(ev.id as u32, (ev.x >= 0.0).then_some(ev.x as usize));
                     self.viewports.request(ViewportId::ROOT, Duration::ZERO);
                 }
                 // A panel's answer after its caller stopped waiting has nobody to go to.
                 _ => {}
             }
+        }
+    }
+
+    /// The touch layout with the kit's target size (logical pixels) and skin, or the desktop's.
+    fn set_mobile(&mut self, target: Option<f32>) {
+        if target.is_some() != self.mobile.is_some() {
+            log::info!("air/OS Mobile: {} layout", if target.is_some() { "touch" } else { "desktop" });
+        }
+        self.mobile = target;
+        let env = target.map(|t| {
+            let (colors, dark) = host::mobile_skin();
+            deckcraft_ui_egui::touch::TouchEnv {
+                target: t / self.ui_scale.max(0.5),
+                skin: deckcraft_ui_egui::touch::chrome::Skin::from_rgba(&colors, dark),
+            }
+        });
+        self.app.set_touch(env);
+    }
+
+    /// The native sheets and toasts the touch layout asked for.
+    fn touch_requests(&mut self) {
+        let (sheets, toasts) = self.app.touch_requests();
+        for s in sheets {
+            host::action_sheet(self.root, s.id as i32, &s.title, &s.items);
+        }
+        for t in toasts {
+            host::toast(self.root, &t);
         }
     }
 
@@ -249,7 +293,8 @@ impl Shell {
     /// Window, the presenter view) in their own viewports on the way.
     fn frame(&mut self) {
         let window = host::window_info(self.root);
-        if !window.fullscreen && !window.minimized && window.inner[2] > window.inner[0] {
+        // Not the frame MobileShell gives it: the desktop's comes back when the shell quits.
+        if self.mobile.is_none() && !window.fullscreen && !window.minimized && window.inner[2] > window.inner[0] {
             let [left, top, ..] = window.outer;
             let [l, t, r, b] = window.inner;
             self.window_frame = Some([left, top, r - l, b - t]);
@@ -257,6 +302,8 @@ impl Shell {
         let Some(mut raw) = self.viewports.root_input() else { return };
         let close = raw.viewports.get(&ViewportId::ROOT).is_some_and(|i| i.close_requested());
         self.app.raw_input_hook(&self.ctx, &mut raw);
+        // A finger's swipe turns the slide show's (and the touch editor's) pages.
+        self.app.touch_input(&self.ctx, &mut raw);
         let ctx = self.ctx.clone();
         let t0 = Instant::now();
         let out = ctx.run_ui(raw, |ui| {
@@ -265,6 +312,7 @@ impl Shell {
             self.app.ui(ui);
         });
         let t1 = Instant::now();
+        self.touch_requests();
         self.type_saved_files();
         // Honor the editor's unsaved-changes prompt before accepting a native close.
         let cancelled =
@@ -323,6 +371,8 @@ impl Shell {
 
     /// What quitting does besides closing the window (`on_exit` in the desktop app).
     pub fn finish(&mut self) {
+        // The desktop layout's settings, not the touch layout's.
+        self.app.set_touch(None);
         save_prefs(&self.app);
         if let Some(frame) = self.window_frame {
             save_window(frame);

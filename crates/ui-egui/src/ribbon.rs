@@ -82,7 +82,7 @@ fn run(app: &mut SlideApp, id: &str, p: Value) {
 }
 
 /// Which contextual tabs apply to the selection.
-fn contextual(app: &SlideApp) -> Vec<&'static str> {
+pub(crate) fn contextual(app: &SlideApp) -> Vec<&'static str> {
     let mut v = vec![];
     let Some(st) = app.session.active() else { return v };
     if st.selection.target == Target::Handout {
@@ -211,29 +211,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 ui.set_min_height(RIBBON_H);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
-                    match tab.as_str() {
-                        "Home" => home(app, ui),
-                        "Insert" => insert(app, ui),
-                        "Draw" => draw(app, ui),
-                        "Design" => design(app, ui),
-                        "Transitions" => transitions(app, ui),
-                        "Animations" => animations(app, ui),
-                        "Slide Show" => slide_show(app, ui),
-                        "Record" => record(app, ui),
-                        "Review" => review(app, ui),
-                        "View" => view(app, ui),
-                        "Shape Format" => shape_format(app, ui),
-                        "Picture Format" => picture_format(app, ui),
-                        "Table Design" => table_design(app, ui),
-                        "Layout" => table_layout(app, ui),
-                        "Chart Design" => chart_design(app, ui),
-                        "SmartArt Design" => smartart_design(app, ui),
-                        "Playback" => playback(app, ui),
-                        "Slide Master" => slide_master(app, ui),
-                        "Handout Master" => handout_master(app, ui),
-                        "Notes Master" => notes_master(app, ui),
-                        _ => {}
-                    }
+                    tab_body(app, ui, tab.as_str());
                 });
             });
         let r = scroll.inner_rect;
@@ -272,6 +250,34 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             ui.ctx().request_repaint();
         }
     });
+}
+
+/// A tab's groups, laid out left to right in `ui` (the ribbon's card, or the touch layout's
+/// format sheet).
+pub(crate) fn tab_body(app: &mut SlideApp, ui: &mut Ui, tab: &str) {
+    match tab {
+        "Home" => home(app, ui),
+        "Insert" => insert(app, ui),
+        "Draw" => draw(app, ui),
+        "Design" => design(app, ui),
+        "Transitions" => transitions(app, ui),
+        "Animations" => animations(app, ui),
+        "Slide Show" => slide_show(app, ui),
+        "Record" => record(app, ui),
+        "Review" => review(app, ui),
+        "View" => view(app, ui),
+        "Shape Format" => shape_format(app, ui),
+        "Picture Format" => picture_format(app, ui),
+        "Table Design" => table_design(app, ui),
+        "Layout" => table_layout(app, ui),
+        "Chart Design" => chart_design(app, ui),
+        "SmartArt Design" => smartart_design(app, ui),
+        "Playback" => playback(app, ui),
+        "Slide Master" => slide_master(app, ui),
+        "Handout Master" => handout_master(app, ui),
+        "Notes Master" => notes_master(app, ui),
+        _ => {}
+    }
 }
 
 fn spare_room_id(tab: &str) -> egui::Id {

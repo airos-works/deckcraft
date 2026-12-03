@@ -66,19 +66,24 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 });
             });
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match pane.as_str() {
-                "format" => format_shape(app, ui),
-                "background" => background(app, ui),
-                "animation" => animation(app, ui),
-                "selection" => crate::selpane::show(app, ui),
-                "comments" => comments(app, ui),
-                "designer" => designer(app, ui),
-                "smartart" => smartart(app, ui),
-                "thesaurus" => thesaurus(app, ui),
-                "revisions" => revisions(app, ui),
-                _ => {}
-            });
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pane_body(app, ui, &pane));
         });
+}
+
+/// A task pane's contents in `ui` (the side pane, or the touch layout's format sheet).
+pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, pane: &str) {
+    match pane {
+        "format" => format_shape(app, ui),
+        "background" => background(app, ui),
+        "animation" => animation(app, ui),
+        "selection" => crate::selpane::show(app, ui),
+        "comments" => comments(app, ui),
+        "designer" => designer(app, ui),
+        "smartart" => smartart(app, ui),
+        "thesaurus" => thesaurus(app, ui),
+        "revisions" => revisions(app, ui),
+        _ => {}
+    }
 }
 
 fn run(app: &mut SlideApp, id: &str, p: Value) {

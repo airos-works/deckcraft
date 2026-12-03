@@ -345,6 +345,10 @@ another folder when it has a `#`.
 
 ## Revision history
 
+- 2026-12-03: air/OS Mobile: under `MobileShell` the window switches to a touch layout for
+  phones and tablets built with Mobile Kit ([mobile.md](mobile.md)), and back to the desktop
+  layout as it was when the shell quits; package `0.15.0~airos1-4`.
+
 - 2026-11-07: no ArtCraft marks, as `docs/brand/LICENSE-brand.txt` requires of a published
   modified version: the remaining mark PNGs are removed from `docs/brand/` (`docs/brand/README.md`),
   and on air/OS About says the port is based on DeckCraft by the ArtCraft team and is not an
