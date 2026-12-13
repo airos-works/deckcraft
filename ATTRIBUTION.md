@@ -99,3 +99,9 @@ in craft-fonts, including the LXGW Reserved Font Names and original Klee notice.
 The ArtCraft marks (logo and mark, SVG and PNG) that upstream keeps under `docs/brand/` are
 removed from this distributed fork, as `docs/brand/LICENSE-brand.txt` requires of a modified
 version (`docs/brand/README.md`).
+
+## Native air/OS controls
+
+| Asset | Author | Source | Licence | Use |
+| --- | --- | --- | --- | --- |
+| `apps/deckcraft-haiku/native/mobile-kit/MobileKit.h` (glyph paths) | Pictogrammers and contributors | [Material Design Icons 7.4.47](https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47) | Apache-2.0 | Outlines adapted to BShape for Mobile Kit controls |
