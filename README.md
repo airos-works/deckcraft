@@ -63,14 +63,14 @@ See [building and using the air/OS port](docs/haiku.md).
 <!-- airos-ci:latest-builds:start -->
 ## Latest builds
 
-Built automatically by air/OS CI from commit `d60040b` on 2026-12-13 ([all files](https://github.com/airos-works/deckcraft/releases/tag/latest)).
+Built automatically by air/OS CI from commit `8a6a183` on 2026-12-13 ([all files](https://github.com/airos-works/deckcraft/releases/tag/latest)).
 
 | Architecture | Package |
 |---|---|
-| arm64 | [deckcraft-0.15.0.airos1-5-arm64.hpkg](https://github.com/airos-works/deckcraft/releases/download/latest/deckcraft-0.15.0.airos1-5-arm64.hpkg) |
-| x86_64 | [deckcraft-0.15.0.airos1-5-x86_64.hpkg](https://github.com/airos-works/deckcraft/releases/download/latest/deckcraft-0.15.0.airos1-5-x86_64.hpkg) |
+| arm64 | [deckcraft-0.15.0.airos1-6-arm64.hpkg](https://github.com/airos-works/deckcraft/releases/download/latest/deckcraft-0.15.0.airos1-6-arm64.hpkg) |
+| x86_64 | [deckcraft-0.15.0.airos1-6-x86_64.hpkg](https://github.com/airos-works/deckcraft/releases/download/latest/deckcraft-0.15.0.airos1-6-x86_64.hpkg) |
 
-Install with `pkgman install <file>`, or copy the file into `/boot/system/packages`. Haiku SDK: x86_64 hrev60207-3555-g7222a91663, arm64 hrev60207-3555-g7222a91663.
+Install with `pkgman install <file>`, or copy the file into `/boot/system/packages`. Haiku SDK: x86_64 hrev60207-3574-gfbeb58ce19, arm64 hrev60207-3572-g0b3e554d54.
 <!-- airos-ci:latest-builds:end -->
 
 ## What works today
