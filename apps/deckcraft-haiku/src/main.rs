@@ -10,6 +10,7 @@
 //! Usage: `DeckCraft [--sample] [--show] [--control PORT] [FILE…]`, as the desktop app.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // Elsewhere only the platform-neutral parts build (and are tested).
+#![recursion_limit = "512"]
 #![cfg_attr(not(target_os = "haiku"), allow(dead_code))]
 
 mod damage;
@@ -24,12 +25,8 @@ mod viewports;
 mod gpu;
 
 #[cfg(target_os = "haiku")]
-#[path = "../../deckcraft/src/control_server.rs"]
-mod control_server;
-#[cfg(target_os = "haiku")]
 mod host;
 #[cfg(target_os = "haiku")]
-#[path = "../../deckcraft/src/logging.rs"]
 mod logging;
 #[cfg(target_os = "haiku")]
 mod media_kit;
@@ -61,12 +58,16 @@ fn main() {
 #[cfg(target_os = "haiku")]
 mod haiku {
     use std::path::PathBuf;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
-    use deckcraft_engine::Session;
+    use craft::{
+        host::{AppInfo, Host, Wake, target::ShellInfo},
+        settings::Location,
+        ui::InstallSpec,
+    };
     use deckcraft_ui_egui::SlideApp;
 
-    use crate::{control_server, host, logging, media_kit, services, shell};
+    use crate::{host, logging, media_kit, services, shell};
 
     const USAGE: &str = "\
 DeckCraft — the DeckCraft presentation editor for air/OS
@@ -102,29 +103,6 @@ OPTIONS:
 
     fn log_dir() -> Option<PathBuf> {
         Some(config_dir()?.join(logging::LOG_DIR))
-    }
-
-    /// As the desktop app: `ui.json` (the interface) and `prefs.json` (the engine's options).
-    fn load_prefs(app: &mut SlideApp) {
-        if !prefs_enabled() {
-            return;
-        }
-        let Some(dir) = config_dir() else { return };
-        let (ui, prefs) = deckcraft_ui_egui::settings::load(&dir);
-        if let Some(ui) = ui {
-            app.ui = ui;
-        }
-        if let Some(prefs) = prefs {
-            app.session.prefs = prefs;
-        }
-    }
-
-    pub fn save_prefs(app: &SlideApp) {
-        if prefs_enabled()
-            && let Some(dir) = config_dir()
-        {
-            deckcraft_ui_egui::settings::save(&dir, &app.ui, &app.session.prefs);
-        }
     }
 
     /// Where the window was when DeckCraft last quit: `window.json` in the settings folder (the
@@ -211,25 +189,69 @@ OPTIONS:
     /// first window, the root viewport's.
     fn interface(args: Args, root: i32, scale: f32) {
         let ctx = egui::Context::default();
-        deckcraft_ui_egui::install_ime_pass_hooks(&ctx);
-        let mut session = Session::new();
+        let dir = config_dir().filter(|_| prefs_enabled());
+        let settings = dir.clone().map_or(Location::Memory, Location::Dir);
+        let repaint = ctx.clone();
+        let wake = Wake::new(move || repaint.request_repaint());
+        let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
+        let drops = intake.sender();
+        let (service, panels) = craft::dialogs::service::FileService::new(wake);
+        let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
+            .files(Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(service))))
+            .i18n(deckcraft_ui_egui::i18n::host_i18n())
+            .build();
+        let install = InstallSpec::new(ShellInfo::current(), Arc::new(craft::window::system::SystemWindows))
+            .clipboard(craft::platform::clipboard::Clipboard::new(services::NativeClipboard));
+        let audio_out =
+            std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(host::AudioOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+        let mut platform = deckcraft_ui_egui::Platform {
+            install,
+            host,
+            settings,
+            audio_out,
+            intake: Some(intake),
+            control: None,
+            frame: craft::window::policy::Frame::Native,
+            at_exit: None,
+        };
+        let mut _listening = None;
+        if let Some(port) = args.control {
+            use craft::automation::{args::ControlOptions, control::ControlChannel, server::listen};
+            let options = ControlOptions { port: Some(port), ..Default::default() };
+            let token = match options.server_token() {
+                Ok(token) => token,
+                Err(e) => {
+                    host::alert("DeckCraft", &e.to_string());
+                    return;
+                }
+            };
+            eprintln!("DeckCraft: {}", options.token_notice(&token));
+            match listen(port, token, craft::ui::runtime::windows::WindowHost::of(&ctx)) {
+                Ok((rx, server)) => {
+                    platform.control = Some(ControlChannel::new(rx));
+                    _listening = Some(server);
+                }
+                Err(e) => log::error!("control server: {e}"),
+            }
+        }
+        let mut app = match SlideApp::new(&ctx, platform) {
+            Ok(app) => app,
+            Err(e) => {
+                host::alert("DeckCraft", &e.to_string());
+                return;
+            }
+        };
+        app.services = services::services(dir.map(|d| d.join("printers")));
         if args.sample
-            && let Err(e) = deckcraft_engine::sample::open_sample(&mut session)
+            && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session)
         {
             log::warn!("sample: {e}");
         }
-        let dialogs = Rc::new(services::Dialogs::default());
-        let mut app = SlideApp::new(session, services::services(dialogs.clone(), config_dir().filter(|_| prefs_enabled()).map(|d| d.join("printers"))));
-        load_prefs(&mut app);
-        app.integrated_titlebar = false;
         if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
             app.session.recovery_dir = deckcraft_engine::recovery::default_dir();
             if let Err(e) = app.session.execute("file.recovery.open", &serde_json::json!({})) {
                 log::warn!("recovery: {e}");
             }
-        }
-        if let Some(port) = args.control {
-            app = app.with_control(control_server::start(port, ctx.clone()));
         }
         // Files named on the command line open as File › Open opens them; Tracker's arrive as
         // messages (`shell`). Never the program itself, which a launcher may name.
@@ -254,7 +276,7 @@ OPTIONS:
             }
             app.start_show(0, false);
         }
-        let mut shell = match shell::Shell::new(app, ctx, dialogs, root, scale) {
+        let mut shell = match shell::Shell::new(app, ctx, panels, drops, root, scale) {
             Ok(shell) => shell,
             Err(e) => {
                 log::error!("{e}");

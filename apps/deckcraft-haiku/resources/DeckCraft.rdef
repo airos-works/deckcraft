@@ -21,11 +21,11 @@ resource(1, "Mobile Kit") #'MOBV' $"01";
 
 resource app_version {
 	major = 0,
-	middle = 15,
+	middle = 20,
 	minor = 0,
 	variety = B_APPV_DEVELOPMENT,
 	internal = 1,
-	short_info = "DeckCraft 0.15.0",
+	short_info = "DeckCraft 0.20.0",
 	long_info = "DeckCraft for air/OS: an open-source presentation editor (MIT or Apache-2.0)."
 };
 
