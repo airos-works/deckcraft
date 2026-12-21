@@ -189,7 +189,7 @@ impl SlideApp {
         }
         let in_show = self.show.is_some();
         let pointer = ctx.input(|i| i.pointer.latest_pos());
-        let on_canvas = !in_show && !t.home && pointer.is_some_and(|p| self.canvas_rect.is_some_and(|r| r.contains(p)));
+        let on_canvas = !in_show && !t.home && pointer.is_some_and(|p| self.canvas_rect().is_some_and(|r| r.contains(p)));
         if !in_show && !on_canvas {
             if let Some(t) = self.touch.as_mut() {
                 t.swipe = egui::Vec2::ZERO;
@@ -269,7 +269,7 @@ impl SlideApp {
         if st.selection.text.is_some() {
             return None;
         }
-        let slide = self.slide_rect?;
+        let slide = self.slide_rect()?;
         let page = deckcraft_engine::page_size(st);
         let scale = slide.width() / (page.width as f32).max(1.0);
         st.selected_shapes()
@@ -659,7 +659,8 @@ fn navigator(app: &mut SlideApp, ui: &mut Ui, rect: Rect, m: &Metrics, nav: Nav)
     );
     let mut c = child(ui, rect, "touch-nav");
     let ppp = c.ctx().pixels_per_point();
-    let mut budget = 3u32;
+    let thumbs = crate::thumb_source::thumbnails(ui.ctx());
+    let source = crate::thumb_source::DeckThumbs::new(doc.clone(), false);
     let mut need_more = false;
     let scroll_key = c.scope_id().with("scrolled-to");
     let changed = c.data_mut(|d| {
@@ -680,10 +681,18 @@ fn navigator(app: &mut SlideApp, ui: &mut Ui, rect: Rect, m: &Metrics, nav: Nav)
             let p = ui.painter();
             let near = ui.clip_rect().expand(th * 2.0).intersects(img);
             let hidden = doc.slides.get(i).is_some_and(|s| s.hidden);
-            match if near { app.textures.thumb(ui.ctx(), &doc, i, (img.width() * ppp).round() as u32, &mut budget) } else { None } {
+            match if near {
+                {
+                    use craft::ui::primitives::{Priority, ThumbRequest};
+                    let key = crate::thumb_source::ThumbKey::Slide(doc.slides[i].id);
+                    thumbs.state(ui.ctx(), &source, &key, &ThumbRequest::for_cell(img.width().max(img.height()), ppp), Priority::VISIBLE).shown()
+                }
+            } else {
+                None
+            } {
                 Some(tex) => {
                     let tint = if hidden { Color32::from_white_alpha(140) } else { Color32::WHITE };
-                    p.image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+                    p.image(tex.id, img, tex.uv(), tint);
                 }
                 None => {
                     p.rect_filled(img, CornerRadius::ZERO, Color32::WHITE);
@@ -834,7 +843,8 @@ fn slides_sheet(app: &mut SlideApp, ui: &mut Ui, m: &Metrics) {
     let tw = cell_w - pad;
     let th = tw * aspect;
     let ppp = ui.ctx().pixels_per_point();
-    let mut budget = 4u32;
+    let thumbs = crate::thumb_source::thumbnails(ui.ctx());
+    let source = crate::thumb_source::DeckThumbs::new(doc.clone(), false);
     let mut need_more = false;
     let mut go = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -849,9 +859,17 @@ fn slides_sheet(app: &mut SlideApp, ui: &mut Ui, m: &Metrics) {
             let resp = ui.interact(img.expand(pad * 0.4), ui.scope_id().with(("grid", i)), Sense::click());
             let near = ui.clip_rect().expand(th * 2.0).intersects(img);
             let p = ui.painter();
-            match if near { app.textures.thumb(ui.ctx(), &doc, i, (img.width() * ppp).round() as u32, &mut budget) } else { None } {
+            match if near {
+                {
+                    use craft::ui::primitives::{Priority, ThumbRequest};
+                    let key = crate::thumb_source::ThumbKey::Slide(doc.slides[i].id);
+                    thumbs.state(ui.ctx(), &source, &key, &ThumbRequest::for_cell(img.width().max(img.height()), ppp), Priority::VISIBLE).shown()
+                }
+            } else {
+                None
+            } {
                 Some(tex) => {
-                    p.image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    p.image(tex.id, img, tex.uv(), Color32::WHITE);
                 }
                 None => {
                     p.rect_filled(img, 0.0, Color32::WHITE);
@@ -959,14 +977,9 @@ fn format_sheet(app: &mut SlideApp, ui: &mut Ui, m: &Metrics, skin: &Skin) {
     }
     let selected = app.session.active().is_some_and(|d| !d.selection.shapes.is_empty());
     let ribbon = |app: &mut SlideApp, ui: &mut Ui, tab: &str| {
-        let h = crate::widgets::RIBBON_H + 12.0;
-        egui::ScrollArea::horizontal().id_salt(("touch-ribbon", tab.to_owned())).auto_shrink([false, true]).show(ui, |ui| {
-            ui.set_min_height(h);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                crate::ribbon::tab_body(app, ui, tab);
-            });
-        });
+        let saved = std::mem::replace(&mut app.ui.tab, tab.into());
+        crate::ribbon::show(app, ui);
+        app.ui.tab = saved;
     };
     let pane = |app: &mut SlideApp, ui: &mut Ui, pane: &str| {
         egui::ScrollArea::vertical().id_salt(("touch-pane", pane.to_owned())).auto_shrink([false, false]).show(ui, |ui| {
@@ -1005,42 +1018,22 @@ fn hint(ui: &mut Ui, m: &Metrics, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).font(m.font(0.9)).color(t.text_dim)).wrap());
 }
 
-/// The speaker notes of the slide shown, saved when the field loses the keyboard (as the
-/// desktop's notes pane does).
+/// Edit the active slide's notes with the same rich-text model as the desktop pane.
 fn notes_sheet(app: &mut SlideApp, ui: &mut Ui, m: &Metrics) {
+    use craft::text::ui::notes::{NotesEditor, NotesEditorForm};
+    use craft::ui::contract::Show as _;
     let Some(st) = app.session.active() else { return };
     if st.selection.target != deckcraft_engine::Target::Slides {
         return;
     }
-    let (idx, uid) = (st.selection.slide, st.uid);
-    let id = egui::Id::unique("touch_notes_edit");
-    let focused = ui.ctx().memory(|mem| mem.has_focus(id));
-    if app.notes_buf.2.edited && (!focused || app.notes_buf.0 != uid || app.notes_buf.1 != idx) {
-        app.notes_buf.2.edited = false;
-        if app.notes_buf.0 == uid {
-            let _ = app.run("slide.notes", json!({"body": app.notes_buf.2.body, "index": app.notes_buf.1}));
-        }
+    let Some(slide) = st.current_slide() else { return };
+    let idx = st.selection.slide;
+    let body = slide.notes.clone();
+    let mut notes = crate::notes::to_notes(&body);
+    ui.label(egui::RichText::new(format!("Slide {}", idx + 1)).font(m.bold_font(0.9)));
+    if NotesEditor::new("Notes", &mut notes).form(NotesEditorForm::Pane).show(ui).changed {
+        let _ = app.run("slide.notes", json!({"body": crate::notes::apply(&body, &notes), "index": idx, "coalesce": true}));
     }
-    let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
-    if app.notes_buf.0 != uid || app.notes_buf.1 != idx || (!focused && app.notes_buf.2.body != notes) {
-        app.notes_buf = (uid, idx, crate::notes::Draft::new(&notes));
-    }
-    let mut draft = app.notes_buf.2.clone();
-    let look = crate::notes::Look { size: (m.text * 1.05).round(), color: None };
-    ui.add_space(m.text * 0.5);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric((m.text * 0.8) as i8, 0)).show(ui, |ui| {
-            ui.label(egui::RichText::new(format!("Slide {}", idx + 1)).font(m.bold_font(0.9)));
-            let out = crate::notes::editor(ui, &mut draft, &look, |e| {
-                e.id(id).hint_text("Tap to add speaker notes").desired_width(f32::INFINITY).desired_rows(6)
-            });
-            if out.response.lost_focus() && draft.edited {
-                draft.edited = false;
-                let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
-            }
-        });
-    });
-    app.notes_buf.2 = draft;
 }
 
 /// Lays `add` out `side` points in from the left (a margin wider than `egui::Margin`'s 127).

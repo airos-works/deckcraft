@@ -25,6 +25,8 @@ name = "DeckCraft"
 path = "src/main.rs"
 
 [dependencies]
+raw-window-handle = "0.6"
+craft = { workspace = true, features = ["ui", "platform-clipboard", "dialogs", "automation-agents", "control-agents", "print", "window"] }
 deckcraft-media = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }

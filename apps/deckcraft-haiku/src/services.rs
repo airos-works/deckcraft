@@ -3,15 +3,12 @@
 //! print kit, `src/print.rs`), and making DeckCraft the preferred application for presentations
 //! (`BMimeType`).
 
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 
 use deckcraft_ui_egui::Services;
 
-use crate::host::{self, RawEvent, kind};
+use crate::host;
 use crate::print;
 
 /// The application's signature (also in `DeckCraft.rdef`).
@@ -33,36 +30,6 @@ pub fn claim_document_types() {
 /// The file panels. The app asks for a path and waits for it (`Services::pick_open` returns
 /// one), so the interface thread waits for the panel's answer; whatever else the window sends
 /// meanwhile is kept for the shell, in order.
-#[derive(Default)]
-pub struct Dialogs {
-    next: Cell<i32>,
-    /// Events that arrived while a panel was open.
-    pub deferred: RefCell<VecDeque<(RawEvent, String)>>,
-    /// Paths picked in Save panels, for the shell to type once written.
-    pub saved: RefCell<Vec<PathBuf>>,
-}
-
-impl Dialogs {
-    fn pick(&self, save: bool, name: &str, extensions: &[&str], title: &str) -> Option<String> {
-        let id = self.next.get().wrapping_add(1);
-        self.next.set(id);
-        host::file_panel(id, save, name, extensions, &format!("DeckCraft: {title}"));
-        loop {
-            host::wait(None);
-            while let Some((ev, text)) = host::next_event() {
-                if ev.kind == kind::DIALOG_ANSWER && ev.id == id {
-                    let picked = ev.x != 0.0 && !text.is_empty();
-                    if picked && save {
-                        self.saved.borrow_mut().push(PathBuf::from(&text));
-                    }
-                    return picked.then_some(text);
-                }
-                self.deferred.borrow_mut().push_back((ev, text));
-            }
-        }
-    }
-}
-
 fn clip_text(mime: &str) -> Option<String> {
     let bytes = host::clipboard_get(mime)?;
     let s = String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string();
@@ -163,43 +130,106 @@ fn submit_print(title: &str, pdf: Vec<u8>, printers: Option<PathBuf>) -> Receive
 }
 
 /// The app's services; `printers` keeps each printer's setup answers (none: not kept).
-pub fn services(dialogs: Rc<Dialogs>, printers: Option<PathBuf>) -> Services {
-    let open = dialogs.clone();
-    Services {
-        inbox: Some(deckcraft_ui_egui::Inbox::default()),
-        pick_open: Some(Box::new(move |purpose: &str| {
-            let (extensions, title): (&[&str], &str) = match purpose {
-                "picture" => (&["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"], "Insert Picture"),
-                "audio" => (
-                    &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"],
-                    "Insert Audio",
-                ),
-                "video" => (&["mp4", "m4v", "mov", "webm", "mkv", "wmv"], "Insert Video"),
-                "theme" => (&["thmx", "pptx", "potx", "ppsx"], "Open Theme"),
-                _ => (&["deckcraft", "pptx", "potx", "ppsx", "txt", "md"], "Open Presentation"),
-            };
-            open.pick(false, "", extensions, title)
-        })),
-        pick_save: Some(Box::new(move |name: &str| dialogs.pick(true, name, &[], "Save As"))),
-        read: Some(Box::new(|path| std::fs::read(path).map_err(|e| e.to_string()))),
-        write: Some(Box::new(|path, bytes| {
-            std::fs::write(path, bytes).map_err(|e| e.to_string())?;
-            host::type_file(std::path::Path::new(path));
-            Ok(())
-        })),
-        clipboard_image: Some(Box::new(clipboard_image)),
-        print: Some(Box::new(move |title, pdf| submit_print(title, pdf, printers.clone()))),
-        clipboard_html: Some(Box::new(|| clip_text("text/html"))),
-        clipboard_set_html: Some(Box::new(|html, text| host::clipboard_set(text, Some(html)))),
-        // File › Info › Open file location: the presentation selected in its folder's Tracker
-        // window (the file:// link of the folder it opens elsewhere is no link for BUrl when the
-        // path has a space, and another folder when it has a '#').
-        reveal: Some(Box::new(|path| {
-            if host::reveal(std::path::Path::new(path)) { Ok(()) } else { Err(format!("Couldn't show {path} in Tracker")) }
-        })),
-        audio_out: std::env::var_os("DECKCRAFT_NO_AUDIO")
-            .is_none()
-            .then(|| Box::new(host::AudioOut::default()) as Box<dyn deckcraft_media::AudioOut>),
-        ..Default::default()
+pub fn services(printers: Option<PathBuf>) -> Services {
+    Services { print: Some(Box::new(move |title, pdf| submit_print(title, pdf, printers.clone()))), ..Default::default() }
+}
+
+use craft::platform::clipboard::{BITMAP, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, HTML, MATHML, TEXT};
+pub struct NativeClipboard;
+
+impl ClipboardBackend for NativeClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        let text = |mime: &str| flavors.iter().find(|f| f.mime == mime).and_then(|f| std::str::from_utf8(&f.data).ok());
+        for (i, f) in flavors.iter().enumerate() {
+            if matches!(f.mime.as_ref(), TEXT | HTML | MATHML) && host::clipboard_set(text(TEXT).unwrap_or_default(), text(HTML)) {
+                return Ok(i);
+            }
+            if let Some(image) = f.rgba8_image() {
+                use image::ImageEncoder;
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png)
+                    .write_image(&image.rgba, image.width, image.height, image::ExtendedColorType::Rgba8)
+                    .map_err(|_| ClipboardError::Unavailable)?;
+                if host::clipboard_set_image(None, &png, &image.rgba, image.width as usize, image.height as usize) {
+                    return Ok(i);
+                }
+            } else if f.mime == "image/png"
+                && let Ok(img) = image::load_from_memory(&f.data)
+            {
+                let pixels = img.into_rgba8();
+                if host::clipboard_set_image(None, &f.data, pixels.as_raw(), pixels.width() as usize, pixels.height() as usize) {
+                    return Ok(i);
+                }
+            }
+        }
+        if flavors.is_empty() && host::clipboard_set("", None) {
+            return Ok(0);
+        }
+        Err(ClipboardError::Unavailable)
+    }
+
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        for &mime in mimes {
+            if mime == BITMAP {
+                if let Some(image) = self.read_image(limit)? {
+                    return Ok(Some(Flavor::rgba8(&image)));
+                }
+            } else if let Some(bytes) = host::clipboard_get(mime) {
+                if bytes.len() as u64 > limit {
+                    return Err(ClipboardError::TooLarge { limit });
+                }
+                return Ok(Some(Flavor::new(mime.to_owned(), bytes)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        if clipboard_text().as_deref() == Some(OBJECTS_MARKER) {
+            return Ok(None);
+        }
+        if let Some((width, height, rgba)) = host::clipboard_bitmap() {
+            if rgba.len() as u64 > limit {
+                return Err(ClipboardError::TooLarge { limit });
+            }
+            return Ok(Some(ClipboardImage { width: width as u32, height: height as u32, rgba }));
+        }
+        for mime in ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"] {
+            if let Some(bytes) = host::clipboard_get(mime) {
+                if bytes.len() as u64 > limit {
+                    return Err(ClipboardError::TooLarge { limit });
+                }
+                let mut reader =
+                    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_| ClipboardError::Unavailable)?;
+                let mut limits = image::Limits::default();
+                limits.max_alloc = Some(limit);
+                reader.limits(limits);
+                if let Ok(img) = reader.decode() {
+                    if u64::from(img.width()) * u64::from(img.height()) > limit / 4 {
+                        return Err(ClipboardError::TooLarge { limit });
+                    }
+                    return Ok(Some(ClipboardImage { width: img.width(), height: img.height(), rgba: img.into_rgba8().into_raw() }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+        let Some(bytes) = host::clipboard_get("text/uri-list") else { return Ok(None) };
+        let paths: Vec<_> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| line.strip_prefix("file://"))
+            .filter(|p| p.starts_with('/'))
+            .map(std::path::PathBuf::from)
+            .collect();
+        if paths.len() > limit {
+            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+        }
+        Ok(Some(paths))
+    }
+
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        mimes.iter().any(|&m| if m == BITMAP { clipboard_has_picture() } else { host::clipboard_get(m).is_some() })
     }
 }

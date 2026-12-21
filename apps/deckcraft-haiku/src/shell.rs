@@ -10,14 +10,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckcraft_ui_egui::{InboxEvent, InboxFile, SlideApp};
+use deckcraft_ui_egui::SlideApp;
 use egui::{ViewportCommand, ViewportId};
 
 use crate::host::{self, RawEvent, kind};
 use crate::platform::{Haiku, copy_picture};
-use crate::services::{Dialogs, OBJECTS_MARKER};
+use crate::save_window;
+use crate::services::OBJECTS_MARKER;
 use crate::viewports::{Viewports, WindowInput};
-use crate::{save_prefs, save_window};
 
 pub struct Shell {
     pub app: SlideApp,
@@ -25,7 +25,8 @@ pub struct Shell {
     viewports: Viewports<Haiku>,
     /// The first window, the root viewport's: the editor and the slide show.
     root: i32,
-    dialogs: Rc<Dialogs>,
+    panels: craft::dialogs::service::FilePanels,
+    drops: craft::platform::open::IntakeSender,
     /// The interface scale (the system font against 12 pt) and device pixels per logical pixel
     /// ([`host::device_scale`]), and when the latter was last asked.
     ui_scale: f32,
@@ -56,7 +57,14 @@ pub struct Shell {
 
 impl Shell {
     /// The shell around `app`, whose first window (the root viewport's) is native window `root`.
-    pub fn new(app: SlideApp, ctx: egui::Context, dialogs: Rc<Dialogs>, root: i32, ui_scale: f32) -> Result<Self, String> {
+    pub fn new(
+        app: SlideApp,
+        ctx: egui::Context,
+        panels: craft::dialogs::service::FilePanels,
+        drops: craft::platform::open::IntakeSender,
+        root: i32,
+        ui_scale: f32,
+    ) -> Result<Self, String> {
         let dev = host::device_scale();
         let platform = Haiku::new(root)?;
         let copied_shapes = platform.copied_shapes.clone();
@@ -66,7 +74,8 @@ impl Shell {
             ctx,
             viewports,
             root,
-            dialogs,
+            panels,
+            drops,
             ui_scale,
             dev,
             dev_checked: Instant::now(),
@@ -126,8 +135,7 @@ impl Shell {
     /// file panel was open; the application's own are handled here.
     fn drain(&mut self) {
         loop {
-            let deferred = self.dialogs.deferred.borrow_mut().pop_front();
-            let Some((ev, text)) = deferred.or_else(host::next_event) else { break };
+            let Some((ev, text)) = host::next_event() else { break };
             if let Some(input) = window_input(&ev, &text) {
                 if !self.viewports.input(ev.window, input) {
                     log::debug!("event {} for window {}, which is gone", ev.kind, ev.window);
@@ -249,29 +257,10 @@ impl Shell {
         }
     }
 
-    /// A dropped file for the slide shown now, read on a thread into the editor's inbox.
     fn read_dropped(&mut self, path: String) {
-        let Some(inbox) = self.app.services.inbox.clone() else { return };
-        let id = self.app.begin_external_file("drop");
-        let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-        let ctx = self.ctx.clone();
-        let read = move || {
-            let event = match std::fs::read(&path) {
-                Ok(bytes) => InboxEvent::File(InboxFile { id, name, bytes }),
-                Err(e) => {
-                    log::warn!("{path}: {e}");
-                    InboxEvent::Cancelled { id }
-                }
-            };
-            match inbox.lock() {
-                Ok(mut events) => events.push(event),
-                Err(poisoned) => poisoned.into_inner().push(event),
-            }
-            ctx.request_repaint();
-        };
-        if let Err(e) = std::thread::Builder::new().name("DeckCraft read".into()).spawn(read) {
-            log::warn!("couldn't read the dropped file: {e}");
-        }
+        let path = PathBuf::from(path);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.drops.dropped(vec![craft::platform::open::DroppedFile { name, path: Some(path), bytes: None }]);
     }
 
     /// The desktop app's per-frame logic (`apps/deckcraft`): the app's own, the next waiting
@@ -310,6 +299,7 @@ impl Shell {
             let ctx = ui.ctx().clone();
             self.logic(&ctx);
             self.app.ui(ui);
+            self.panels.pump::<PanelParent>(None);
         });
         let t1 = Instant::now();
         self.touch_requests();
@@ -354,9 +344,6 @@ impl Shell {
             }
         }
         self.last_saved = state;
-        for path in self.dialogs.saved.borrow_mut().drain(..) {
-            self.to_type.push((path, now + Duration::from_secs(10)));
-        }
         self.to_type.retain(|(path, until)| {
             if path.exists() {
                 if !host::type_file(path) {
@@ -373,7 +360,7 @@ impl Shell {
     pub fn finish(&mut self) {
         // The desktop layout's settings, not the touch layout's.
         self.app.set_touch(None);
-        save_prefs(&self.app);
+        self.app.leave();
         if let Some(frame) = self.window_frame {
             save_window(frame);
         }
@@ -415,4 +402,21 @@ fn window_input<'a>(ev: &RawEvent, text: &'a str) -> Option<WindowInput<'a>> {
 fn is_presentation(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [".deckcraft", ".slidecraft", ".pptx", ".potx", ".ppsx"].iter().any(|e| lower.ends_with(e))
+}
+
+// The Be file panel runs in a separate application. It has no parent window handle.
+#[cfg(target_os = "haiku")]
+struct PanelParent;
+
+#[cfg(target_os = "haiku")]
+impl raw_window_handle::HasWindowHandle for PanelParent {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+#[cfg(target_os = "haiku")]
+impl raw_window_handle::HasDisplayHandle for PanelParent {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
 }
